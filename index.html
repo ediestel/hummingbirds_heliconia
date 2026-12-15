@@ -393,7 +393,8 @@ function startSound() {
 const me = {pos: START.clone(), yaw: 0, pitch: START_PITCH};
 const keys = new Set();
 // follow mode (the default): the camera circles the pair at a set distance; walking leaves it, F or the button returns
-const follow = {on: true, yaw: 0.35, pitch: 0.12, dist: 0.7, at: null};
+// from above at an angle (about 34 deg), close, so the first thing in view is a bird at a flower
+const follow = {on: true, yaw: 0.35, pitch: 0.6, dist: 0.6, at: null};
 const FOLLOW0 = {...follow};
 const setFollow = on => { follow.on = on; $('follow').hidden = on || !$('gate').hidden };
 addEventListener('keydown', e => {
@@ -444,8 +445,12 @@ function step(dt) {
     setFollow(false); me.pos.copy(camera.position); me.yaw = follow.yaw; me.pitch = -follow.pitch;
   }
   if (follow.on) {
-    // aim at the midpoint of the two birds (last frame), so a bird at a flower stays in view
-    const target = birds.length && birds.every(b => b.at) ? birds.reduce((m, b) => m.add(b.at), new THREE.Vector3()).divideScalar(birds.length) : pairCentre(t);
+    // aim between the two birds (last frame), weighted towards a bird that feeds, so its flower is in the middle
+    let target = pairCentre(t);
+    if (birds.length && birds.every(b => b.at)) {
+      const ws = birds.map(b => 1 + 4 * (feeding(t, b.flight.side)?.w ?? 0)), sum = ws.reduce((a, b) => a + b, 0);
+      target = birds.reduce((m, b, i) => m.addScaledVector(b.at, ws[i] / sum), new THREE.Vector3());
+    }
     follow.at = follow.at ? follow.at.lerp(target, 1 - Math.exp(-3 * dt)) : target.clone();
     const cp = Math.cos(follow.pitch);
     camera.position.set(follow.at.x + follow.dist * cp * Math.sin(follow.yaw), Math.max(0.3, follow.at.y + follow.dist * Math.sin(follow.pitch)), follow.at.z + follow.dist * cp * Math.cos(follow.yaw));
@@ -467,7 +472,8 @@ function resize() { renderer.setSize(innerWidth, innerHeight, false); camera.asp
 addEventListener('resize', resize); resize();
 
 const clock = new THREE.Clock();
-let t = 0;
+// start just before the first bird reaches its flower
+let t = FEED_AT[0] - 0.3;
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);
   t += dt;
@@ -525,6 +531,7 @@ load().catch(e => { $('go').textContent = 'The garden did not load'; console.err
 
 $('go').addEventListener('click', () => {
   $('gate').hidden = true; $('gate').style.display = 'none';
+  t = FEED_AT[0] - 0.3; follow.at = null; // the visit starts with the first feeding
   try { startSound() } catch (e) { console.error(e) }
   $('sound').hidden = false; $('sound').textContent = 'Sound off';
   setFollow(follow.on);
