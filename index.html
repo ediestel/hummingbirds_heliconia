@@ -102,8 +102,60 @@ const PLANTS = COARSE ? 5 : 10;
 // a dense clump, 1.1-1.4 m between stems, so the birds never fly far and stay easy to follow
 const GROVE = [[-0.7, -2.6], [0.7, -2.8], [0, -3.9], [1.5, -3.9], [-1.5, -3.8], [0.8, -5.0], [-0.8, -5.0], [2.3, -2.9], [-2.3, -2.8], [0, -6.1]];
 let TOUR = [new THREE.Vector3(0, 1.8, -3)];
+// the open flowers of a heliconia model, in model space: each flower is a perianth tube (the largest
+// connected piece of the floral tissue); its mouth is the end further from the flower stem (rachis)
+function flowersOf(model) {
+  model.updateMatrixWorld(true);
+  let rachis = null; model.traverse(o => { if (o.isMesh && /rachis/i.test(o.name)) rachis = o });
+  const rb = new THREE.Box3().setFromObject(rachis), axis = rb.getCenter(new THREE.Vector3());
+  const stem = new THREE.Line3(new THREE.Vector3(axis.x, rb.min.y, axis.z), new THREE.Vector3(axis.x, rb.max.y, axis.z));
+  const fromStem = p => p.distanceTo(stem.closestPointToPoint(p, true, new THREE.Vector3()));
+  const out = [];
+  model.traverse(o => {
+    if (!o.isMesh || !/floral/i.test(o.name)) return;
+    const pos = o.geometry.attributes.position, idx = o.geometry.index, n = pos.count;
+    const par = new Int32Array(n); for (let i = 0; i < n; i++) par[i] = i;
+    const find = i => { while (par[i] !== i) { par[i] = par[par[i]]; i = par[i] } return i };
+    for (let i = 0; i < idx.count; i += 3) { const a = find(idx.getX(i)); par[find(idx.getX(i + 1))] = a; par[find(idx.getX(i + 2))] = a }
+    const groups = new Map(), v = new THREE.Vector3();
+    for (let i = 0; i < n; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      const r = find(i); let g = groups.get(r); if (!g) groups.set(r, g = {pts: [], c: new THREE.Vector3()});
+      g.pts.push(v.clone()); g.c.add(v);
+    }
+    const list = [...groups.values()]; list.forEach(g => g.c.divideScalar(g.pts.length));
+    const big = Math.max(...list.map(g => g.pts.length));
+    for (const tube of list.filter(g => g.pts.length === big)) {
+      const far = from => tube.pts.reduce((b, p) => p.distanceTo(from) > b.distanceTo(from) ? p : b, tube.pts[0]);
+      const a = far(tube.c), b = far(a);
+      const tip = fromStem(a) > fromStem(b) ? a : b;
+      const dir = tip.clone().sub(tube.c).normalize();
+      out.push({tip, dir, reach: fromStem(tip) - 0.1 * Math.max(0, -dir.y)});
+    }
+  });
+  // keep flowers with free air in front of the mouth, where the bird's head and body go:
+  // no bract or leaf within 5 cm of points 2-12 cm out from the mouth
+  const solid = []; model.traverse(o => { if (o.isMesh && /bract|leaf/i.test(o.name)) solid.push(o) });
+  const ray = new THREE.Raycaster(), dirs = [X, Y, Z, X.clone().negate(), Y.clone().negate(), Z.clone().negate()];
+  const free = f => {
+    ray.set(f.tip.clone().addScaledVector(f.dir, 0.003), f.dir); ray.far = 0.14;
+    if (ray.intersectObjects(solid, false).length) return false;
+    for (const k of [0.05, 0.1]) {
+      const c = f.tip.clone().addScaledVector(f.dir, k);
+      for (const d of dirs) { ray.set(c, d); ray.far = 0.05; if (ray.intersectObjects(solid, false).length) return false }
+    }
+    return true;
+  };
+  out.sort((a, b) => b.reach - a.reach);
+  const open = out.slice(0, 40).filter(free);
+  return open.length ? open.slice(0, 12) : out.slice(0, 4);
+}
+
+// flowersOf() run once for the two embedded heliconia models (it takes about 40 s in the browser):
+// [tip x, y, z, mouth direction x, y, z] per open flower, model space
+const FLOWERS = [[[-0.076,2.3358,0.041,-0.426,0.8486,0.3139],[-0.0758,2.3297,0.0184,-0.5008,0.8032,0.3224],[0.1752,2.2736,-0.0112,0.5182,0.8356,-0.1825],[0.173,2.2831,-0.0091,0.6264,0.7706,-0.1178],[-0.0658,2.3458,0.019,-0.5156,0.8102,0.2789],[-0.0554,2.3397,0.0395,-0.5523,0.7842,0.2829],[-0.0573,2.4454,0.0026,-0.4835,0.8366,0.2575],[0.1539,2.5101,0.004,0.5754,0.7992,-0.1738],[-0.0468,2.3357,0.0198,-0.5428,0.7892,0.2875],[-0.0447,2.4567,0.0234,-0.5524,0.806,0.2126],[0.1485,2.5103,-0.0142,0.5789,0.798,-0.1676],[-0.0427,2.5686,0.014,-0.5693,0.7783,0.2647]],[[0.1348,2.2713,-0.0104,0.327,0.9186,-0.2218],[0.1241,2.3727,0.0123,0.2624,0.9133,0.3116],[0.1155,2.3744,0.0298,0.276,0.9203,0.2773],[0.1149,2.4851,-0.0116,0.3476,0.9289,-0.1279],[-0.0205,2.4225,0.0116,-0.325,0.9227,0.2071],[-0.0021,2.5301,-0.015,-0.3371,0.9158,-0.2184],[0.0935,2.5777,-0.0017,0.3466,0.9346,-0.08],[0.0005,2.5334,0.0118,-0.232,0.9474,0.2203]]];
 function plant(models) {
-  const spots = [];
+  const spots = [], flowerSets = models.map((m, i) => FLOWERS[i] ? FLOWERS[i].map(v => ({tip: new THREE.Vector3(v[0], v[1], v[2]), dir: new THREE.Vector3(v[3], v[4], v[5])})) : flowersOf(m));
   for (let i = 0; i < PLANTS; i++) {
     const p = models[i % models.length].clone();
     const [x, z] = GROVE[i];
@@ -118,7 +170,11 @@ function plant(models) {
     const out = new THREE.Vector3(at.x - x, 0, at.z - z);
     if (out.lengthSq() < 1e-4) out.set(START.x - x, 0, START.z - z);
     out.normalize();
-    spots.push(at.addScaledVector(out, 0.45));
+    const flowers = flowerSets[i % models.length].map(fl => {
+      const tip = fl.tip.clone().applyMatrix4(p.matrixWorld);
+      return {tip, dir: fl.dir.clone().transformDirection(p.matrixWorld), out: new THREE.Vector3(tip.x - x, 0, tip.z - z).normalize()};
+    });
+    spots.push(Object.assign(at.addScaledVector(out, 0.45), {flowers}));
   }
   // visit the flowers in a loop around the middle of the clump, so no leg is long
   const mid = spots.reduce((m, v) => m.add(v), new THREE.Vector3()).divideScalar(spots.length);
@@ -143,6 +199,8 @@ const pairCentre = t => {
   return p.add(new THREE.Vector3(0.12 * Math.sin(0.61 * t), 0.06 * Math.sin(1.1 * t) + 0.04 * Math.sin(0.37 * t), 0.12 * Math.sin(0.47 * t + 1)));
 };
 const orbit = t => 1.7 * (0.55 * t + 0.45 * PLAY / TAU * Math.sin(TAU * t / PLAY));
+// feathering along the wing: TWIST_ROOT of FEATHER at the shoulder, TWIST_TIP of it at the wing tip
+const TWIST_ROOT = 0.45, TWIST_TIP = 1.2, STROKE_TILT = 50 * PI / 180;
 const HOVER_LEAN = 43.3 * PI / 180, SWEEP = 60 * PI / 180, FEATHER = 43 * PI / 180, LIFT = 7 * PI / 180, DART_PITCH = -28 * PI / 180;
 const GHOSTS = COARSE ? 4 : 6;
 const smooth = u => {u = Math.min(1, Math.max(0, u)); return u * u * (3 - 2 * u)};
@@ -151,6 +209,29 @@ const heading = d => Math.atan2(-d.z, d.x);
 const Y = new THREE.Vector3(0, 1, 0), X = new THREE.Vector3(1, 0, 0), Z = new THREE.Vector3(0, 0, 1);
 
 const birds = [];
+
+// wing twist: each wing piece turns about the bird's lateral axis by an angle that grows from 0 at the
+// shoulder to uTwist at the wing tip, before the rigid wing stroke (done in the vertex shader)
+function twistable(m, shoulder, base, span, parts) {
+  let len = 0.02;
+  for (const p of parts) { const b = new THREE.Box3().setFromObject(p); for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) len = Math.max(len, new THREE.Vector3(x, y, z).sub(shoulder).dot(span)) }
+  const u = {uTwist: {value: 0}, uShoulder: {value: shoulder.clone()}, uAxis: {value: Z.clone().applyQuaternion(base.clone().invert())}, uSpan: {value: span.clone()}, uLen: {value: len}, uScale: {value: m.scale.x}};
+  m.userData.twist = u.uTwist;
+  m.material.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, u);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>
+uniform float uTwist, uLen, uScale; uniform vec3 uShoulder, uAxis, uSpan;
+vec3 twistRot(vec3 v, float a) { float c = cos(a), s = sin(a); return v * c + cross(uAxis, v) * s + uAxis * dot(uAxis, v) * (1.0 - c); }`)
+      .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+vec3 twP = position * uScale - uShoulder;
+float twA = uTwist * clamp(dot(twP, uSpan) / uLen, 0.0, 1.0);
+objectNormal = twistRot(objectNormal, twA);`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+transformed = (uShoulder + twistRot(twP, twA)) / uScale;`);
+  };
+  m.material.customProgramCacheKey = () => 'wing-twist';
+}
 
 function setup(gltf, fl) {
   const model = gltf.scene;
@@ -190,13 +271,22 @@ function setup(gltf, fl) {
         const m = k === 0 ? part : part.clone();
         m.material = part.material.clone();
         m.material.transparent = true; m.material.opacity = alpha; m.material.depthWrite = false;
+        twistable(m, shoulder, base, right.clone().multiplyScalar(side), parts);
         if (k) part.parent.add(m);
         copies.push([k, m]);
       }
     }
     wings.push({side, shoulder, copies});
   }
-  return {holder, centre, base, tilt, wings, flight: fl};
+  // bill tip (model space) and the bill's angle above the body axis in the hover posture, for feeding
+  let billTip = null, far = -1;
+  for (const o of bill) {
+    const pos = o.geometry.attributes.position, v = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld); const d = v.distanceTo(centre); if (d > far) { far = d; billTip = v.clone() } }
+  }
+  const billDir = billTip.clone().sub(centreOf(bill)).normalize().applyQuaternion(tilt.clone().multiply(base));
+  const billUp = Math.atan2(billDir.y, Math.hypot(billDir.x, billDir.z));
+  return {holder, centre, base, tilt, wings, flight: fl, billTip, billUp};
 }
 
 const where = (t, fl) => {
@@ -213,14 +303,48 @@ function flight(t, eye, fl) {
   return {pos, yaw, pitch: DART_PITCH * dart, dart};
 }
 
+// feeding: at each plant the birds take turns at a flower: approach, put the bill in, drink, back out
+const FEED_AT = [1.0, 3.9], FEED_LEN = 2.6, BILL_DOWN = 35 * PI / 180;
+const mix = (a, b, w) => a + (b - a) * w;
+function feeding(t, side) {
+  const leg = STAY + MOVE, n = Math.floor(t / leg), u = t - n * leg - FEED_AT[side];
+  if (u < 0 || u > FEED_LEN) return null;
+  const fs = TOUR[((n % TOUR.length) + TOUR.length) % TOUR.length].flowers;
+  if (!fs || !fs.length) return null;
+  const f = fs[(n * 5 + side * Math.ceil(fs.length / 2)) % fs.length];
+  const w = smooth(u / 0.6) * (1 - smooth((u - 2.2) / 0.4));
+  // the mouths open upwards inside a boat-shaped bract: the bird hovers beside the bract (across it,
+  // not over the boat) and dips the bill 35 deg down into the mouth; the two birds come from opposite sides
+  const across = new THREE.Vector3(-f.out.z, 0, f.out.x).multiplyScalar(side ? -1 : 1);
+  const into = across.multiplyScalar(Math.cos(BILL_DOWN)).add(new THREE.Vector3(0, -Math.sin(BILL_DOWN), 0));
+  // depth of the bill tip inside the flower mouth, metres (negative: outside)
+  const depth = u < 0.6 ? mix(-0.05, -0.015, smooth(u / 0.6))
+    : u < 0.9 ? mix(-0.015, 0.012, smooth((u - 0.6) / 0.3))
+    : u < 1.9 ? 0.012 - 0.003 * (0.5 - 0.5 * Math.cos(TAU * 3 * (u - 0.9)))
+    : mix(0.012, -0.05, smooth((u - 1.9) / 0.3));
+  return {w, at: f.tip.clone().addScaledVector(into, depth), into};
+}
+
 const qa = (axis, a) => new THREE.Quaternion().setFromAxisAngle(axis, a);
 function pose(bird, t, eye) {
-  const p = flight(t, eye, bird.flight), HZ = bird.flight.hz;
+  const p = flight(t, eye, bird.flight), HZ = bird.flight.hz, sc = bird.flight.scale;
+  const fd = feeding(t, bird.flight.side);
+  if (fd) {
+    // point the bill into the flower: yaw and body pitch from the flower axis
+    const into = fd.into;
+    const pitch = Math.max(-1.15, Math.min(0.9, Math.asin(Math.max(-1, Math.min(1, into.y))) - bird.billUp));
+    p.yaw = lerpAngle(p.yaw, heading(into), fd.w);
+    p.pitch = mix(p.pitch, pitch, fd.w);
+    p.dart *= 1 - fd.w;
+  }
   const rot = qa(Y, p.yaw).multiply(qa(Z, p.pitch)).multiply(bird.tilt).multiply(bird.base);
+  if (fd) p.pos.lerp(fd.at.clone().sub(bird.billTip.clone().sub(bird.centre).applyQuaternion(rot).multiplyScalar(sc)), fd.w);
+  bird.at = p.pos.clone();
   bird.holder.quaternion.copy(rot);
-  bird.holder.scale.setScalar(bird.flight.scale);
-  bird.holder.position.copy(p.pos).sub(bird.centre.clone().applyQuaternion(rot).multiplyScalar(bird.flight.scale));
-  const body = qa(Z, -p.pitch), up = Y.clone().applyQuaternion(body), level = X.clone().applyQuaternion(body);
+  bird.holder.scale.setScalar(sc);
+  bird.holder.position.copy(p.pos).sub(bird.centre.clone().applyQuaternion(rot).multiplyScalar(sc));
+  // hovering: horizontal stroke plane; flying fast: the plane tilts forward, towards a vertical up-and-down beat
+  const body = qa(Z, -p.pitch - STROKE_TILT * p.dart), up = Y.clone().applyQuaternion(body), level = X.clone().applyQuaternion(body);
   // the wings keep the stroke of the first bird: undo the body lean for them
   const inv = bird.tilt.clone().multiply(bird.base).invert();
   for (let k = 0; k < GHOSTS; k++) {
@@ -229,10 +353,10 @@ function pose(bird, t, eye) {
     const feather = FEATHER * Math.tanh(2.5 * v) / Math.tanh(2.5);
     const lift = LIFT * Math.sin(2 * phase);
     for (const w of bird.wings) {
-      const q = qa(up, w.side * SWEEP * Math.cos(phase)).multiply(qa(level, -w.side * lift)).multiply(qa(Z, feather - p.pitch));
+      const q = qa(up, w.side * SWEEP * Math.cos(phase)).multiply(qa(level, -w.side * lift)).multiply(qa(Z, TWIST_ROOT * feather - p.pitch));
       const qm = inv.clone().multiply(q).multiply(bird.base);
       const at = w.shoulder.clone().sub(w.shoulder.clone().applyQuaternion(qm));
-      for (const [kk, m] of w.copies) if (kk === k) { m.quaternion.copy(qm); m.position.copy(at) }
+      for (const [kk, m] of w.copies) if (kk === k) { m.quaternion.copy(qm); m.position.copy(at); m.userData.twist.value = (TWIST_TIP - TWIST_ROOT) * feather }
     }
   }
   return p;
@@ -320,7 +444,8 @@ function step(dt) {
     setFollow(false); me.pos.copy(camera.position); me.yaw = follow.yaw; me.pitch = -follow.pitch;
   }
   if (follow.on) {
-    const target = pairCentre(t);
+    // aim at the midpoint of the two birds (last frame), so a bird at a flower stays in view
+    const target = birds.length && birds.every(b => b.at) ? birds.reduce((m, b) => m.add(b.at), new THREE.Vector3()).divideScalar(birds.length) : pairCentre(t);
     follow.at = follow.at ? follow.at.lerp(target, 1 - Math.exp(-3 * dt)) : target.clone();
     const cp = Math.cos(follow.pitch);
     camera.position.set(follow.at.x + follow.dist * cp * Math.sin(follow.yaw), Math.max(0.3, follow.at.y + follow.dist * Math.sin(follow.pitch)), follow.at.z + follow.dist * cp * Math.cos(follow.yaw));
