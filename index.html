@@ -94,7 +94,8 @@ const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshS
 ground.rotation.x = -PI / 2; scene.add(ground);
 
 scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x4a5a2a, 0.9));
-const sun = new THREE.DirectionalLight(0xfff1d8, 2.6); sun.position.set(6, 12, 4); scene.add(sun);
+// the sun moves with the viewer (see the animation loop): behind, above and a little to the right, so the birds are lit from the front
+const sun = new THREE.DirectionalLight(0xfff1d8, 2.6); sun.position.set(6, 12, 4); scene.add(sun, sun.target);
 
 // heliconias: both models, several instances each, placed in a loose grove in front of the visitor
 const PLANTS = COARSE ? 5 : 10;
@@ -346,6 +347,9 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);
   t += dt;
   const right = step(dt);
+  const fwd = camera.getWorldDirection(new THREE.Vector3()); fwd.y = 0; fwd.normalize();
+  sun.position.copy(camera.position).addScaledVector(fwd, -6).addScaledVector(right, 2.5).add(new THREE.Vector3(0, 7, 0));
+  sun.target.position.copy(camera.position).addScaledVector(fwd, 2);
   birds.forEach((bird, i) => {
     const p = pose(bird, t, camera.position);
     const v = audio && audio.voices[i];
